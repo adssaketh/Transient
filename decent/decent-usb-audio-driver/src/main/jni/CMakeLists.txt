@@ -9,6 +9,10 @@ set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG")
 set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG")
 
+# Release builds: drop debug info from the .so (the shipped libraries were unstripped, ~4 MB of dead weight).
+set(CMAKE_SHARED_LINKER_FLAGS_RELEASE "${CMAKE_SHARED_LINKER_FLAGS_RELEASE} -Wl,--strip-debug")
+set(CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO "${CMAKE_SHARED_LINKER_FLAGS_RELWITHDEBINFO} -Wl,--strip-debug")
+
 # ── libFLAC (reuse xiph/flac source from decoder-flac module) ──
 set(FLAC_MODULE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../decent-media3-decoder-flac/src/main/jni")
 set(WITH_OGG OFF CACHE BOOL "" FORCE)

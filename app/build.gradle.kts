@@ -84,6 +84,8 @@ android {
         resources {
             excludes.add("**/baseline.prof")
             excludes.add("**/baseline.profm")
+            // Kotlin coroutines debug probes: unused at runtime in release builds.
+            excludes.add("DebugProbesKt.bin")
         }
         jniLibs {
             keepDebugSymbols.add("**/libandroidx.graphics.path.so")
