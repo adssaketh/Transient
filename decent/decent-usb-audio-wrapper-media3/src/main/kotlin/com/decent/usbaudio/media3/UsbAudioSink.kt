@@ -770,7 +770,7 @@ class UsbAudioSink(
         }
 
         // Fallback: ExoPlayer pipeline via streaming thread
-        usbStreamingThread = UsbStreamingThread(stream).also { it.start() }
+        usbStreamingThread = UsbStreamingThread(stream, context).also { it.start() }
         Log.i(TAG, "Using ExoPlayer pipeline (non-FLAC or engine failed)")
         publishOutputStatus()
     }

@@ -41,6 +41,18 @@
 #define USB_AUDIO_URB_BUFFER_SIZE 4096
 
 /**
+ * Battery saver: once the ring is full, the writer thread used to wake for every single URB
+ * completion (~1000 times per second). Now, when at least USB_AUDIO_BATCH_MIN_INFLIGHT URBs are
+ * still queued after a completion, it sleeps USB_AUDIO_BATCH_SLEEP_US and then reaps everything
+ * that finished in the meantime, so it wakes roughly 100-150 times per second instead.
+ * The ring holds ~160 ms of audio, so a ~6 ms nap never gets near an underrun.
+ * Set USB_AUDIO_BATCH_SLEEP_US to 0 to switch batching off.
+ */
+#define USB_AUDIO_BATCH_SLEEP_US 6000
+#define USB_AUDIO_BATCH_MIN_INFLIGHT 96
+#define USB_AUDIO_BATCH_MAX_REAP 16
+
+/**
  * One slot in the pre-allocated URB ring buffer.
  * The URB struct and data buffer are allocated once at stream creation
  * and reused for the lifetime of the stream. This avoids all MTE
@@ -122,6 +134,13 @@ struct UsbAudioContext {
      */
     uint8_t residualBuffer[USB_AUDIO_URB_BUFFER_SIZE];
     int residualBytes;
+
+    /**
+     * Reusable buffer for "leftover bytes + new PCM". Grows only when a bigger write arrives, so the
+     * steady state does no malloc/free per write (previously one malloc/free pair per write call).
+     */
+    uint8_t *mergeBuffer;
+    int mergeCapacity;
 
     // ── Continuous feedback ─────────────────────────────────────
     /**

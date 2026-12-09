@@ -21,6 +21,7 @@
 #include <new>
 #include <unistd.h>
 #include <time.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <linux/usbdevice_fs.h>
 
@@ -264,28 +265,31 @@ static int submitRingUrb(UsbAudioContext *ctx, const int *pktSizes, int numPacke
  * ISO URBs with ISO_ASAP complete in FIFO order, so we always reap
  * the oldest one.
  *
- * IMPORTANT: REAPURBNDELAY returns ANY completed URB — audio or feedback.
+ * IMPORTANT: REAPURBNDELAY returns ANY completed URB - audio or feedback.
  * If we get a feedback URB, we process it (update fpmf, resubmit) and
  * retry. This implements continuous real-time clock calibration on the
- * same thread as audio URB recycling — no second thread, no extra
+ * same thread as audio URB recycling - no second thread, no extra
  * synchronization.
+ *
+ * When nothing has completed yet the thread now sleeps in poll() on the usbfs fd (usbfs reports
+ * POLLOUT as soon as a completed URB is waiting) instead of waking every 125 us. That removes
+ * ~8000 pointless wake-ups per second, which matters for battery on long listening sessions.
  *
  * @param timeoutMs  Maximum wait in milliseconds
  * @return 0 = success (audio URB reaped), -1 = error, -2 = timeout
  */
 static int reapOldestUrb(UsbAudioContext *ctx, int timeoutMs) {
-    struct usbdevfs_urb *c = nullptr;
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
 
-    // Poll with 125µs interval matching USB high-speed microframe timing.
-    int iterations = timeoutMs * 8;  // 8 iterations per ms (125µs each)
-    for (int i = 0; i < iterations; i++) {
+    for (;;) {
+        struct usbdevfs_urb *c = nullptr;
         int ret = ioctl(ctx->fd, USBDEVFS_REAPURBNDELAY, &c);
         if (ret == 0 && c != nullptr) {
             // Check if this is a feedback URB (not an audio URB)
             if (c == ctx->feedbackUrb) {
                 handleFeedbackCompletion(ctx);
-                c = nullptr;  // retry — we need an audio URB
-                continue;
+                continue;  // we still need an audio URB
             }
             // Audio URB reaped successfully
             ctx->reapIdx = (ctx->reapIdx + 1) % USB_AUDIO_NUM_URBS;
@@ -296,9 +300,48 @@ static int reapOldestUrb(UsbAudioContext *ctx, int timeoutMs) {
             LOGE("reapOldestUrb: error errno=%d (%s)", errno, strerror(errno));
             return -1;
         }
-        usleep(125);  // 125µs = 1 USB microframe
+
+        // Nothing completed yet: sleep until usbfs signals a completion, or the timeout runs out.
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsedMs = (now.tv_sec - t0.tv_sec) * 1000L + (now.tv_nsec - t0.tv_nsec) / 1000000L;
+        long remainingMs = (long)timeoutMs - elapsedMs;
+        if (remainingMs <= 0) return -2;  // timeout
+
+        struct pollfd pfd;
+        pfd.fd = ctx->fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, (int)remainingMs);
+        if (pr < 0 && errno != EINTR) {
+            LOGE("reapOldestUrb: poll error errno=%d (%s)", errno, strerror(errno));
+            return -1;
+        }
+        if (pr > 0 && (pfd.revents & (POLLERR | POLLHUP | POLLNVAL))) {
+            // usbfs raises these when the device was unplugged
+            LOGE("reapOldestUrb: device gone (poll revents=0x%x)", pfd.revents);
+            return -1;
+        }
     }
-    return -2;  // timeout
+}
+
+/**
+ * Non-blocking: reap up to maxCount audio URBs that have already completed (feedback URBs are
+ * handled on the way and do not count). Used after the batching nap so one wake-up refills several slots.
+ */
+static void reapReady(UsbAudioContext *ctx, int maxCount) {
+    int reaped = 0;
+    while (reaped < maxCount && ctx->urbsInFlight > 0) {
+        struct usbdevfs_urb *c = nullptr;
+        if (ioctl(ctx->fd, USBDEVFS_REAPURBNDELAY, &c) != 0 || c == nullptr) break;
+        if (c == ctx->feedbackUrb) {
+            handleFeedbackCompletion(ctx);
+            continue;
+        }
+        ctx->reapIdx = (ctx->reapIdx + 1) % USB_AUDIO_NUM_URBS;
+        ctx->urbsInFlight--;
+        reaped++;
+    }
 }
 
 /**
@@ -425,6 +468,8 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioCreate(
     ctx->frameAccumulator = 0.0;
     ctx->calibratedFpmf = rate / 8000.0;
     ctx->residualBytes = 0;
+    ctx->mergeBuffer = nullptr;
+    ctx->mergeCapacity = 0;
     memset(ctx->residualBuffer, 0, sizeof(ctx->residualBuffer));
     memset(ctx->ring, 0, sizeof(ctx->ring));
     ctx->feedbackUrb = nullptr;
@@ -611,6 +656,7 @@ Java_com_decent_usbaudio_UsbAudioStream_nativeUsbAudioDestroy(
     free(ctx->feedbackUrb);
     ctx->feedbackUrb = nullptr;
     free(ctx->transferBuffer);
+    free(ctx->mergeBuffer);
     LOGI("Destroy: %lld frames total", (long long)ctx->framesWritten);
     delete ctx;
 }
@@ -687,16 +733,23 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
     // micro-discontinuities (pops) at buffer boundaries.
     const uint8_t *data = pcmData;
     int dataLen = totalBytes;
-    uint8_t *mergedBuf = nullptr;
 
     if (ctx->residualBytes > 0 && totalBytes > 0) {
-        dataLen = ctx->residualBytes + totalBytes;
-        mergedBuf = (uint8_t *)malloc(dataLen);
-        if (mergedBuf) {
-            memcpy(mergedBuf, ctx->residualBuffer, ctx->residualBytes);
-            memcpy(mergedBuf + ctx->residualBytes, pcmData, totalBytes);
-            data = mergedBuf;
+        int merged = ctx->residualBytes + totalBytes;
+        // Reuse one buffer; it only grows when a larger write shows up.
+        if (ctx->mergeCapacity < merged) {
+            free(ctx->mergeBuffer);
+            ctx->mergeBuffer = (uint8_t *)malloc(merged);
+            ctx->mergeCapacity = ctx->mergeBuffer ? merged : 0;
         }
+        if (ctx->mergeBuffer) {
+            memcpy(ctx->mergeBuffer, ctx->residualBuffer, ctx->residualBytes);
+            memcpy(ctx->mergeBuffer + ctx->residualBytes, pcmData, totalBytes);
+            data = ctx->mergeBuffer;
+            dataLen = merged;
+        }
+        // If the allocation failed we play the new data without the few leftover bytes
+        // (the old code read past the end of pcmData in that case).
         ctx->residualBytes = 0;
     }
 
@@ -751,13 +804,18 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
                 LOGE("submitPcmToUrbs: reap timeout, inflight=%d", ctx->urbsInFlight);
                 drainAllUrbs(ctx);
                 ctx->running.store(false);
-                free(mergedBuf);
                 return;
             } else if (result < 0) {
                 ctx->running.store(false);
-                free(mergedBuf);
                 return;
             }
+#if USB_AUDIO_BATCH_SLEEP_US > 0
+            // Plenty of audio still queued: nap, then refill several slots in one wake-up.
+            if (ctx->urbsInFlight >= USB_AUDIO_BATCH_MIN_INFLIGHT) {
+                usleep(USB_AUDIO_BATCH_SLEEP_US);
+                reapReady(ctx, USB_AUDIO_BATCH_MAX_REAP);
+            }
+#endif
         }
 
         UrbSlot *slot = &ctx->ring[ctx->submitIdx];
@@ -766,7 +824,6 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
         if (submitRingUrb(ctx, pktSizes, numPackets, urbBytes) < 0) {
             LOGE("submitPcmToUrbs: submit failed, stopping stream");
             ctx->running.store(false);
-            free(mergedBuf);
             return;
         }
         offset += urbBytes;
@@ -779,8 +836,6 @@ void submitPcmToUrbs(UsbAudioContext *ctx, const uint8_t *pcmData, int totalByte
         memcpy(ctx->residualBuffer, data + offset, leftover);
         ctx->residualBytes = leftover;
     }
-
-    free(mergedBuf);
 }
 
 // ── Raw bytes write (no float, for libFLAC integer path) ────────────
