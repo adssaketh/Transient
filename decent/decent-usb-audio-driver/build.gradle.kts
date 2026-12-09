@@ -7,7 +7,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 29
+        minSdk = 35
         externalNativeBuild { cmake { cppFlags("") } }
 
         // APK size: only these CPU types are built and packaged. arm64-v8a runs on every phone made since about 2019

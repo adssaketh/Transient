@@ -7,7 +7,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        minSdk = 29
+        minSdk = 35
         externalNativeBuild {
             cmake {
                 arguments += listOf("-DWITH_OGG=OFF", "-DINSTALL_MANPAGES=OFF")

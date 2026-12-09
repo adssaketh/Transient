@@ -25,7 +25,7 @@ android {
 
     defaultConfig {
         applicationId = "com.transientplayer.app"
-        minSdk = 24
+        minSdk = 35
         targetSdk = 37
         versionCode = 35
         versionName = "1.0.0 Alpha"

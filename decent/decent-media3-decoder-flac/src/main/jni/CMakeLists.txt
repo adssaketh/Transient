@@ -22,6 +22,12 @@ set(CMAKE_CXX_STANDARD 11)
 # Define project name for your JNI module
 project(libflacJNI C CXX)
 
+# Always optimise the native audio code. Android Gradle's Debug build type compiles C/C++ with no -O level
+# at all (we saw "-g" and nothing else), which makes FLAC decoding and PCM conversion several times slower
+# and burns battery. No -ffast-math: the float->int conversion must stay bit-exact.
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG")
+
 set(libflac_jni_root "${CMAKE_CURRENT_SOURCE_DIR}")
 
 # Build libflac.

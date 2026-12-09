@@ -3,6 +3,12 @@ project("decent_usb_audio" C CXX)
 
 set(CMAKE_CXX_STANDARD 11)
 
+# Always optimise the native audio code. Android Gradle's Debug build type compiles C/C++ with no -O level
+# at all (we saw "-g" and nothing else), which makes FLAC decoding and PCM conversion several times slower
+# and burns battery. No -ffast-math: the float->int conversion must stay bit-exact.
+set(CMAKE_C_FLAGS_DEBUG "-O3 -DNDEBUG")
+set(CMAKE_CXX_FLAGS_DEBUG "-O3 -DNDEBUG")
+
 # ── libFLAC (reuse xiph/flac source from decoder-flac module) ──
 set(FLAC_MODULE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../../../decent-media3-decoder-flac/src/main/jni")
 set(WITH_OGG OFF CACHE BOOL "" FORCE)

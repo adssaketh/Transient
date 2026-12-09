@@ -1,7 +1,6 @@
 package com.decent.usbaudio.media3
 
 import android.content.Context
-import android.os.Build
 import android.os.PerformanceHintManager
 import android.util.Log
 import com.decent.usbaudio.UsbAudioStream
@@ -18,10 +17,10 @@ import java.util.concurrent.TimeUnit
  *
  * @param usbStream The native USB audio stream to write to.
  *                  Must only be accessed from the USB thread.
- * @param context   Optional. When given (Android 15+), the thread tells the system it prefers
+ * @param context   Optional. When given, the thread tells the system it prefers
  *                  power-efficient cores. Copying PCM to the DAC needs very little CPU, so this
  *                  saves battery on Snapdragon and other big.LITTLE chips; the 160 ms URB ring
- *                  gives plenty of slack. Ignored on older Android versions.
+ *                  gives plenty of slack.
  */
 class UsbStreamingThread(
     private val usbStream: UsbAudioStream,
@@ -38,11 +37,10 @@ class UsbStreamingThread(
     }
 
     /**
-     * Android 15+ (API 35): ask the system to run this thread on power-efficient cores.
-     * Returns null if unsupported or refused (it is only a hint, so failure is harmless).
+     * Ask the system to run this thread on power-efficient cores (API 35, the app's minimum).
+     * Returns null if refused (it is only a hint, so failure is harmless).
      */
     private fun createPowerEfficientHint(tid: Int): PerformanceHintManager.Session? {
-        if (Build.VERSION.SDK_INT < 35) return null
         val ctx = appContext ?: return null
         return runCatching {
             val mgr = ctx.getSystemService(Context.PERFORMANCE_HINT_SERVICE) as? PerformanceHintManager

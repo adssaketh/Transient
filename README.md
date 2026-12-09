@@ -12,7 +12,7 @@ Transient is in **alpha**. It is used every day, but expect rough edges. It is b
 
 **Sound**
 
-- **USB bit-perfect output** to USB Audio Class 2.0 DACs: no Android mixer, no resampling, automatic sample-rate switching (44.1 kHz – 384 kHz). Needs Android 10+.
+- **USB bit-perfect output** to USB Audio Class 2.0 DACs: no Android mixer, no resampling, automatic sample-rate switching (44.1 kHz – 384 kHz). Needs Android 15+.
 - **DAC signal path** screen: source → decoder → processing → USB driver → DAC, with a bit-perfect verdict.
 - Plug the DAC in during a song and playback moves to it.
 - The phone's volume keys set the DAC level in software (the top step is left untouched), and the level stays steady when other apps change Android's audio route.
@@ -39,7 +39,7 @@ Transient is in **alpha**. It is used every day, but expect rough edges. It is b
 ## Good to know
 
 - **Audio pauses for about two seconds when another app opens** (seen on some ColorOS / OxygenOS phones). Keep *Silent keep-alive stream* on, tap *Unrestricted background playback* (both in *Settings → Diagnostics*), and lock Transient in the Recents screen.
-- Transient builds for **arm64** (64-bit) phones only, and needs Android 7.0 or newer (Android 10+ for USB output).
+- Transient builds for **arm64** (64-bit) phones only, and needs Android 15 or newer (built for a personal OnePlus 13R).
 
 ## Install
 
