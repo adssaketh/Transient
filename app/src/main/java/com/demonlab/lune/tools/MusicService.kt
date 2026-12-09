@@ -313,6 +313,7 @@ class MusicService : MediaLibraryService() {
 
     /** Like pause(), but for a short interruption: no stop timer, and the notification stays as a foreground one. */
     private fun pauseForTransientFocusLoss() {
+        wvDecodeJob?.cancel(); wvDecodeJob = null
         DiagnosticLogger.note("PAUSE (transient focus loss)")
         pauseTimeoutJob?.cancel()
         abandonCrossfade()
@@ -1015,7 +1016,19 @@ class MusicService : MediaLibraryService() {
         }
     }
 
-    private fun setPlayerDataSource(player: MediaPlayer, song: Song): Boolean {
+    private var wvDecodeJob: Job? = null
+
+    private fun setPlayerDataSource(player: MediaPlayer, song: Song, decodedWavFile: File? = null): Boolean {
+        // WavPack: MediaPlayer plays the temp WAV decoded by WavPackDecoder.
+        if (decodedWavFile != null) {
+            try {
+                player.setDataSource(decodedWavFile.absolutePath)
+                return true
+            } catch (e: Exception) {
+                Log.w("MusicService", "WavPack temp WAV failed for ${song.title}: ${e.message}")
+                return false
+            }
+        }
         // Android's MediaPlayer cannot decode AIFF; serve it as an on-the-fly WAV view instead.
         if (AiffSupport.isAiff(song)) {
             val reader = AiffWavReader.open(applicationContext, song.uri, convertTo16Bit = aiff16SongId == song.id)
@@ -1101,6 +1114,7 @@ class MusicService : MediaLibraryService() {
             return
         }
         releaseUsbEngine()
+        wvDecodeJob?.cancel(); wvDecodeJob = null
 
         isPlayerPrepared = false
         isSecondaryPrepared = false
@@ -1112,9 +1126,30 @@ class MusicService : MediaLibraryService() {
         secondaryPlayer?.release()
         secondaryPlayer = null
 
+        if (com.demonlab.lune.audio.WavPackDecoder.isWavPackPathOrUri(song.path, song.uri, song.format)) {
+            wvDecodeJob = serviceScope.launch {
+                val decodedWav = withContext(Dispatchers.IO) {
+                    com.demonlab.lune.audio.WavPackDecoder.getOrDecodeWav(applicationContext, song.path, song.uri)
+                }
+                if (!isActive || currentSong()?.id != song.id) return@launch
+                if (decodedWav == null) {
+                    Log.e("MusicService", "Failed to decode WavPack song: ${song.title} (${song.uri})")
+                    releaseWakeLock()
+                    PlaybackManager.getInstance(applicationContext).updatePlayingState(false)
+                    return@launch
+                }
+                prepareAndStartMediaPlayer(song, decodedWav)
+            }
+            return
+        }
+
+        prepareAndStartMediaPlayer(song, null)
+    }
+
+    private fun prepareAndStartMediaPlayer(song: Song, decodedWavFile: File?) {
         val player = MediaPlayer()
         configurePlayer(player)
-        val loaded = setPlayerDataSource(player, song)
+        val loaded = setPlayerDataSource(player, song, decodedWavFile)
         if (!loaded) {
             Log.e("MusicService", "Failed to load data source for song: ${song.title} (${song.uri})")
             DiagnosticLogger.note("DATASOURCE failed (playSong) ${songInfo(song)}")
@@ -1332,8 +1367,11 @@ class MusicService : MediaLibraryService() {
                 var prepared = false
                 withContext(Dispatchers.IO) {
                     try {
+                        val decodedWav = if (com.demonlab.lune.audio.WavPackDecoder.isWavPackPathOrUri(nextSong.path, nextSong.uri, nextSong.format)) {
+                            com.demonlab.lune.audio.WavPackDecoder.getOrDecodeWav(applicationContext, nextSong.path, nextSong.uri)
+                        } else null
                         secondaryPlayer?.let { secPlayer ->
-                            if (setPlayerDataSource(secPlayer, nextSong)) {
+                            if (setPlayerDataSource(secPlayer, nextSong, decodedWav)) {
                                 secPlayer.setVolume(0f, 0f)
                                 secPlayer.prepare()
                                 prepared = true
@@ -1551,10 +1589,24 @@ class MusicService : MediaLibraryService() {
             } catch (_: Exception) {}
         }
 
+        if (bitmap == null && com.demonlab.lune.audio.WavPackDecoder.isWavPackPathOrUri(song.path, song.uri, song.format)) {
+            try {
+                val pic = if (song.path.isNotBlank()) {
+                    com.demonlab.lune.audio.WavPackDecoder.extractCoverArt(java.io.File(song.path))
+                } else {
+                    com.demonlab.lune.audio.WavPackDecoder.extractCoverArt(this, song.uri)
+                }
+                if (pic != null && pic.isNotEmpty()) {
+                    bitmap = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.size)
+                }
+            } catch (_: Throwable) {}
+        }
+
         return bitmap
     }
 
     fun pause() {
+        wvDecodeJob?.cancel(); wvDecodeJob = null
         DiagnosticLogger.note("PAUSE  <- ${DiagnosticLogger.callers()}")
         // A pause that reaches here is final (user, notification, headset button, permanent loss, DAC unplug).
         // Forget any pending automatic resume, otherwise a later AUDIOFOCUS_GAIN would restart a song the user paused.
@@ -2466,6 +2518,7 @@ class MusicService : MediaLibraryService() {
 
     private fun shouldUseUsbEngine(song: Song): Boolean =
         !usbSuppressed &&
+            !com.demonlab.lune.audio.WavPackDecoder.isWavPackPathOrUri(song.path, song.uri, song.format) &&
             song.id != usbSkipSongId &&
             !NativeCrashGuard.isQuarantined(applicationContext, song.id) &&
             UsbDacSupport.availability(applicationContext, settingsManager) == UsbDacSupport.Availability.READY

@@ -163,6 +163,11 @@ class AudioThumbnailFetcher(
                             return decodeRegion(file, pic.offset, pic.length)
                         }
                     }
+                    if (file.extension.equals("wv", ignoreCase = true)) {
+                        val wvArt = com.demonlab.lune.audio.WavPackDecoder.extractCoverArt(file)
+                        if (wvArt != null && wvArt.isNotEmpty()) return decode(wvArt)
+                        return null
+                    }
                     val audioFile = TagReader.read(file)
                     val artwork = audioFile.tag?.firstArtwork?.binaryData
                     if (artwork != null && artwork.isNotEmpty()) return decode(artwork)
@@ -254,4 +259,5 @@ class AudioThumbnailFetcher(
             return null
         }
     }
+
 }

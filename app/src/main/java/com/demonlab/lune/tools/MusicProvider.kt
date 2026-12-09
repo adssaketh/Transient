@@ -139,7 +139,7 @@ class MusicProvider(private val context: Context) {
 
         // Music as flagged by Android, plus lossless files it did not flag (a common reason a WAV/FLAC is missing).
         // Ringtones, alarms and notification sounds stay out; lossy voice notes and the like are not added.
-        val unflaggedHiFi = listOf("flac", "wav", "alac", "dsf", "dff", "aiff", "aif")
+        val unflaggedHiFi = listOf("flac", "wav", "alac", "dsf", "dff", "aiff", "aif", "wv")
             .joinToString(" OR ") { "${MediaStore.Audio.Media.DATA} LIKE '%.$it'" }
         val selection = "(${MediaStore.Audio.Media.IS_MUSIC} != 0 OR (" +
             "${MediaStore.Audio.Media.IS_RINGTONE} == 0 AND ${MediaStore.Audio.Media.IS_NOTIFICATION} == 0 AND " +
@@ -253,7 +253,7 @@ class MusicProvider(private val context: Context) {
                     // MediaStore cannot read AIFF durations (shows 0:00): take it from the file's own header.
                     duration = AiffSupport.probeDurationMs(context, ContentUris.withAppendedId(collection, id))
                 }
-                val isHiFiFile = extension == "flac" || extension == "wav" || extension == "alac" || extension == "aiff" || extension == "aif" || extension == "aifc" || extension == "dsf" || extension == "dff"
+                val isHiFiFile = extension == "flac" || extension == "wav" || extension == "alac" || extension == "aiff" || extension == "aif" || extension == "aifc" || extension == "wv" || extension == "dsf" || extension == "dff"
                 val isHiFi = settingsManager.enableHiFi && isHiFiFile
                 val format = when (extension) {
                     "mp3" -> "MP3"
@@ -265,6 +265,7 @@ class MusicProvider(private val context: Context) {
                     "wma" -> "WMA"
                     "alac" -> "ALAC"
                     "dsf", "dff" -> "DSD"
+                    "wv" -> "WV"
                     else -> extension.uppercase()
                 }
                 val file = File(data)
@@ -278,12 +279,30 @@ class MusicProvider(private val context: Context) {
                     ((file.length() * 8) / (duration / 1000f)).toInt()
                 } else null
 
-                val bitrate = mediaStoreBitrate ?: calculatedBitrate
+                var bitrate = mediaStoreBitrate ?: calculatedBitrate
 
                 var sampleRate: Int? = null
                 var bitDepth: Int? = null
                 var isHiRes = false
-                if (isHiFiFile && file.exists()) {
+                if (extension == "wv" && file.exists()) {
+                    val wvMeta = com.demonlab.lune.audio.WavPackDecoder.parseFile(file)
+                    if (wvMeta != null) {
+                        sampleRate = wvMeta.sampleRate
+                        bitDepth = wvMeta.bitDepth
+                        if (duration <= 0L && wvMeta.durationMs > 0L) duration = wvMeta.durationMs
+                        if (bitrate == null && wvMeta.bitrate != null) bitrate = wvMeta.bitrate
+                        if ((sampleRate >= 48000 && bitDepth >= 24) || sampleRate >= 88200) {
+                            isHiRes = true
+                        }
+                        if (override == null) {
+                            wvMeta.title?.takeIf { it.isNotBlank() }?.let { title = CharsetUtils.sanitizeText(it) }
+                            wvMeta.artist?.takeIf { it.isNotBlank() }?.let { artist = CharsetUtils.sanitizeText(it) }
+                            wvMeta.album?.takeIf { it.isNotBlank() }?.let { album = CharsetUtils.sanitizeText(it) }
+                            wvMeta.genre?.takeIf { it.isNotBlank() }?.let { genre = CharsetUtils.sanitizeText(it) }
+                            if (wvMeta.trackNumber > 0) trackNumber = wvMeta.trackNumber
+                        }
+                    }
+                } else if (isHiFiFile && file.exists()) {
                     try {
                         // Cached per file and read lightly (no cover picture is loaded into memory); see HiFiFileInfo.
                         val info = HiFiFileInfo.get(context, file, extension)
@@ -387,7 +406,7 @@ class MusicProvider(private val context: Context) {
     // The folder walk costs 4+ seconds of storage reads and, in the logs, never found anything new: do it rarely.
     private val DISK_SCAN_INTERVAL_MS = 6 * 60 * 60 * 1000L
     private val diskScanExtensions = setOf(
-        "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "alac", "dsf", "dff", "aiff", "aif"
+        "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "alac", "dsf", "dff", "aiff", "aif", "wv"
     )
 
     /** Adds songs found on disk but missing from MediaStore. Returns true when at least one was added. */
@@ -450,7 +469,7 @@ class MusicProvider(private val context: Context) {
     suspend fun refreshLibrary(): List<Song> = withContext(Dispatchers.IO) {
         if (!hasReadPermission()) return@withContext emptyList()
 
-        val audioExtensions = setOf("mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "alac")
+        val audioExtensions = setOf("mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "alac", "wv")
 
         // Collect paths: known songs from cache + common music directories
         val pathsToScan = mutableSetOf<String>()
@@ -490,5 +509,12 @@ class MusicProvider(private val context: Context) {
         }
 
         syncSongs()
+    }
+
+    private fun derivePrimaryStoragePath(uri: Uri): String? {
+        val last = uri.lastPathSegment ?: return null
+        if (!last.startsWith("primary:")) return null
+        val rel = last.removePrefix("primary:")
+        return File(Environment.getExternalStorageDirectory(), rel).absolutePath
     }
 }

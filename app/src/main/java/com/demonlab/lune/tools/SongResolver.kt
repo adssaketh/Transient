@@ -15,7 +15,7 @@ import kotlin.math.abs
 object SongResolver {
     private const val TAG = "SongResolver"
 
-    fun resolveSongFromUri(context: Context, uri: Uri): Song? {
+    fun resolveSongFromUri(context: Context, uri: Uri, skipCacheLookup: Boolean = false): Song? {
         // 1. Check if it's already a MediaStore URI with ID
         val parsedId = runCatching {
             if (uri.authority == "media" || uri.toString().contains("audio/media")) {
@@ -23,21 +23,22 @@ object SongResolver {
             } else null
         }.getOrNull()
 
-        val provider = MusicProvider(context)
-        val cachedSongs = runCatching { provider.getCachedSongs() }.getOrDefault(emptyList())
+        if (!skipCacheLookup) {
+            val provider = MusicProvider(context)
+            val cachedSongs = runCatching { provider.getCachedSongs() }.getOrDefault(emptyList())
 
-        if (parsedId != null && parsedId > 0) {
-            val cached = cachedSongs.find { it.id == parsedId }
-            if (cached != null) return cached
-        }
+            if (parsedId != null && parsedId > 0) {
+                val cached = cachedSongs.find { it.id == parsedId }
+                if (cached != null) return cached
+            }
 
-        // 2. Check if cached by matching URI or file path
-        val uriStr = uri.toString()
-        val pathStr = uri.path
-        val cachedMatch = cachedSongs.find { 
-            it.uri == uri || (pathStr != null && it.path.isNotBlank() && it.path == pathStr) 
+            // 2. Check if cached by matching URI or file path
+            val pathStr = uri.path
+            val cachedMatch = cachedSongs.find {
+                it.uri == uri || (pathStr != null && it.path.isNotBlank() && it.path == pathStr)
+            }
+            if (cachedMatch != null) return cachedMatch
         }
-        if (cachedMatch != null) return cachedMatch
 
         // 3. Fallback: Parse directly via MediaMetadataRetriever and ContentResolver
         return parseFromMetadata(context, uri, parsedId)
@@ -103,7 +104,7 @@ object SongResolver {
 
         // Jaudiotagger fallback for formats where MediaMetadataRetriever fails (especially WAV, DSF)
         // or where title/artist/album are missing
-        if (title.isNullOrBlank() || artist.isNullOrBlank() || album.isNullOrBlank() || extension == "wav") {
+        if (extension != "wv" && (title.isNullOrBlank() || artist.isNullOrBlank() || album.isNullOrBlank() || extension == "wav")) {
             try {
                 var fileToRead: File? = if (uri.scheme == "file" && !uri.path.isNullOrBlank()) File(uri.path!!) else null
                 if (fileToRead == null && uri.scheme == "content") {
@@ -155,7 +156,12 @@ object SongResolver {
         val folderName = if (filePath.isNotBlank()) {
             filePath.substringBeforeLast("/").substringAfterLast("/").ifEmpty { "Downloads" }
         } else {
-            "Downloads"
+            val docPath = uri.lastPathSegment?.substringAfterLast(":")
+            if (!docPath.isNullOrBlank() && docPath.contains("/")) {
+                docPath.substringBeforeLast("/").substringAfterLast("/").ifEmpty { "Downloads" }
+            } else {
+                "Downloads"
+            }
         }
 
         val format = when (extension) {
@@ -168,16 +174,27 @@ object SongResolver {
             "wma" -> "WMA"
             "alac" -> "ALAC"
             "dsf", "dff" -> "DSD"
+            "wv" -> "WV"
             else -> when {
                 mimeType?.contains("flac", ignoreCase = true) == true -> "FLAC"
                 mimeType?.contains("ogg", ignoreCase = true) == true -> "OGG"
                 mimeType?.contains("mp4", ignoreCase = true) == true || mimeType?.contains("m4a", ignoreCase = true) == true -> "AAC"
+                mimeType?.contains("wavpack", ignoreCase = true) == true -> "WV"
                 mimeType?.contains("wav", ignoreCase = true) == true -> "WAV"
                 else -> extension.uppercase().ifEmpty { "AUDIO" }
             }
         }
 
-        val isHiFi = extension in listOf("flac", "wav", "alac", "dsf", "dff") || (bitrate != null && bitrate > 320000)
+        var sampleRate: Int? = null
+        var bitDepth: Int? = null
+        if (extension == "wv" && filePath.isNotBlank()) {
+            com.demonlab.lune.audio.WavPackDecoder.parseFile(File(filePath))?.let {
+                sampleRate = it.sampleRate; bitDepth = it.bitDepth
+            }
+        }
+
+        val isHiFi = extension in listOf("flac", "wav", "alac", "dsf", "dff", "wv") || (bitrate != null && bitrate > 320000)
+        val isHiRes = ((sampleRate ?: 0) >= 48000 && (bitDepth ?: 0) >= 24) || (sampleRate ?: 0) >= 88200 || extension in listOf("dsf", "dff")
 
         // Stable non-zero synthetic ID for external files
         val id = existingId ?: -abs(uri.toString().hashCode().toLong().let { if (it == 0L) 1L else it })
@@ -202,7 +219,9 @@ object SongResolver {
             format = format,
             bitrate = bitrate,
             trackNumber = trackNumber,
-            isHiRes = isHiFi
+            isHiRes = isHiRes,
+            sampleRate = sampleRate,
+            bitDepth = bitDepth
         )
     }
 

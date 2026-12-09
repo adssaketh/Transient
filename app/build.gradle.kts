@@ -22,6 +22,7 @@ ksp {
 android {
     namespace = "com.demonlab.lune"
     compileSdk = 37
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "com.transientplayer.app"

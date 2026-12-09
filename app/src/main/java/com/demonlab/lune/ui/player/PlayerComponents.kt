@@ -305,7 +305,7 @@ fun AudioQualityBadges(
     )
 
     val isHiFi = !isHiRes && (song.isHiFi ||
-        format in listOf("FLAC", "WAV", "ALAC", "APE", "AIFF") ||
+        format in listOf("FLAC", "WAV", "ALAC", "APE", "AIFF", "WV", "WAVPACK") ||
         ((effectiveBitrate ?: 0) > 320000))
 
     val isHq = !isHiRes && !isHiFi && ((effectiveBitrate ?: 0) >= 256000)
