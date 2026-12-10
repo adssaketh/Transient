@@ -285,28 +285,17 @@ class MusicProvider(private val context: Context) {
                 // named file or a damaged/streamed WAV header showed the wrong type, length (e.g. 56:49) and bit rate.
                 var headerSampleRate: Int? = null
                 var headerBitDepth: Int? = null
-<<<<<<< ours
-                if (file.exists() && extension != "wv" && extension != "aif" && extension != "aiff" && extension != "aifc") {
-                    AudioHeaderProbe.probe(file)?.let { probe ->
-                        val keepLabel = extension in listOf("m4a", "aac", "alac") && probe.format == "AAC"
-                        if (probe.format != null && probe.format != format && !keepLabel) format = probe.format
-=======
                 if (file.exists() && extension != "wv") {
                     AudioHeaderProbe.probe(file)?.let { probe ->
                         val keepLabel = extension in listOf("m4a", "aac", "alac") && probe.format == "AAC"
                         val sameFamily = probe.format == "AIFF" && extension in listOf("aif", "aiff", "aifc")
                         if (probe.format != null && probe.format != format && !keepLabel && !sameFamily) format = probe.format
->>>>>>> theirs
                         headerSampleRate = probe.sampleRate
                         headerBitDepth = probe.bitDepth
                         val probed = probe.durationMs
                         if (probed != null && probed > 0 && (duration <= 0L || kotlin.math.abs(probed - duration) > 2000L)) {
                             duration = probed
-<<<<<<< ours
-                            bitrate = ((file.length() * 8) / (probed / 1000f)).toInt()
-=======
                             bitrate = probe.bitrate ?: ((file.length() * 8) / (probed / 1000f)).toInt()
->>>>>>> theirs
                         }
                     }
                 }
