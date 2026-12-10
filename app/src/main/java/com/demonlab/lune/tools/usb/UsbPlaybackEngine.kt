@@ -209,7 +209,11 @@ class UsbPlaybackEngine(
     private fun watchOutputStall() {
         if (!com.demonlab.lune.tools.DiagnosticLogger.isEnabled()) return
         val sink = usbSink
-        if (plainOutput || sink == null || !player.isPlaying) {
+        // The last moments of a track are not a stall: the data runs out before the player reports the end
+        // (every STALL in the logs sat right at a track change).
+        val dur = player.duration
+        val nearEnd = dur > 0 && dur != androidx.media3.common.C.TIME_UNSET && dur - player.currentPosition < 3000L
+        if (plainOutput || sink == null || !player.isPlaying || nearEnd) {
             stallLastProgress = Long.MIN_VALUE
             stallStartedAt = 0L
             return
