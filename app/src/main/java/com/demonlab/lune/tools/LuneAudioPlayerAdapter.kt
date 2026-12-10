@@ -48,6 +48,10 @@ class LuneAudioPlayerAdapter(
         }
     }
 
+    private var cachedKey: Triple<Long, Int, Long>? = null
+    private var cachedItemData: MediaItemData? = null
+    private var cachedMetadata: MediaMetadata? = null
+
     override fun getState(): State {
         val pm = PlaybackManager.getInstance(service)
         val currentSong = pm.currentSong ?: savedSongFallback
@@ -67,50 +71,62 @@ class LuneAudioPlayerAdapter(
             .setShuffleModeEnabled(pm.isShuffle)
 
         if (currentSong != null) {
-            val artUri = if (currentSong.coverUrl != null) {
-                Uri.parse(currentSong.coverUrl)
-            } else if (currentSong.albumArtUri != null) {
-                currentSong.albumArtUri
-            } else if (currentSong.albumId > 0) {
-                ContentUris.withAppendedId(
-                    Uri.parse("content://media/external/audio/albumart"),
-                    currentSong.albumId
-                )
-            } else {
-                null
-            }
-
-            val metadataBuilder = MediaMetadata.Builder()
-                .setTitle(currentSong.title)
-                .setDisplayTitle(currentSong.title)
-                .setArtist(currentSong.artist)
-                .setAlbumArtist(currentSong.artist)
-                .setSubtitle(currentSong.artist)
-                .setAlbumTitle(currentSong.album)
-                .setDescription(currentSong.album)
-                .setArtworkUri(artUri)
-                .setIsPlayable(true)
-
-            currentArtworkData?.takeIf { it.size <= 384 * 1024 }?.let {
-                metadataBuilder.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
-            }
-
-            val mediaMetadata = metadataBuilder.build()
-
-            val mediaItem = MediaItem.Builder()
-                .setMediaId(currentSong.id.toString())
-                .setUri(currentSong.uri)
-                .setMediaMetadata(mediaMetadata)
-                .build()
-
             val durationMs = if (currentSong.duration > 0) currentSong.duration else service.duration().toLong()
-            val durationUs = (durationMs * 1000L).coerceAtLeast(0L)
-            val itemData = MediaItemData.Builder(currentSong.id.toString())
-                .setMediaItem(mediaItem)
-                .setMediaMetadata(mediaMetadata)
-                .setDurationUs(durationUs)
-                .setIsSeekable(durationUs > 0)
-                .build()
+            val artData = currentArtworkData?.takeIf { it.size <= 384 * 1024 }
+            // Building the item copies the cover picture (up to 384 KB) several times. getState() runs on every seek and
+            // progress change, so scrubbing created tens of MB of garbage per second and the main thread waited on the
+            // garbage collector (ANR in the logs). The item is rebuilt only when the song, its picture or its length changes.
+            val key = Triple(currentSong.id, System.identityHashCode(artData), durationMs)
+            var itemData = cachedItemData
+            var mediaMetadata = cachedMetadata
+            if (itemData == null || mediaMetadata == null || key != cachedKey) {
+                val artUri = if (currentSong.coverUrl != null) {
+                    Uri.parse(currentSong.coverUrl)
+                } else if (currentSong.albumArtUri != null) {
+                    currentSong.albumArtUri
+                } else if (currentSong.albumId > 0) {
+                    ContentUris.withAppendedId(
+                        Uri.parse("content://media/external/audio/albumart"),
+                        currentSong.albumId
+                    )
+                } else {
+                    null
+                }
+
+                val metadataBuilder = MediaMetadata.Builder()
+                    .setTitle(currentSong.title)
+                    .setDisplayTitle(currentSong.title)
+                    .setArtist(currentSong.artist)
+                    .setAlbumArtist(currentSong.artist)
+                    .setSubtitle(currentSong.artist)
+                    .setAlbumTitle(currentSong.album)
+                    .setDescription(currentSong.album)
+                    .setArtworkUri(artUri)
+                    .setIsPlayable(true)
+
+                artData?.let {
+                    metadataBuilder.setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                }
+
+                mediaMetadata = metadataBuilder.build()
+
+                val mediaItem = MediaItem.Builder()
+                    .setMediaId(currentSong.id.toString())
+                    .setUri(currentSong.uri)
+                    .setMediaMetadata(mediaMetadata)
+                    .build()
+
+                val durationUs = (durationMs * 1000L).coerceAtLeast(0L)
+                itemData = MediaItemData.Builder(currentSong.id.toString())
+                    .setMediaItem(mediaItem)
+                    .setMediaMetadata(mediaMetadata)
+                    .setDurationUs(durationUs)
+                    .setIsSeekable(durationUs > 0)
+                    .build()
+                cachedKey = key
+                cachedItemData = itemData
+                cachedMetadata = mediaMetadata
+            }
 
             stateBuilder.setPlaylist(listOf(itemData))
             stateBuilder.setPlaylistMetadata(mediaMetadata)

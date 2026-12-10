@@ -255,7 +255,7 @@ class MusicProvider(private val context: Context) {
                 }
                 val isHiFiFile = extension == "flac" || extension == "wav" || extension == "alac" || extension == "aiff" || extension == "aif" || extension == "aifc" || extension == "wv" || extension == "dsf" || extension == "dff"
                 val isHiFi = settingsManager.enableHiFi && isHiFiFile
-                val format = when (extension) {
+                var format = when (extension) {
                     "mp3" -> "MP3"
                     "flac" -> "FLAC"
                     "wav" -> "WAV"
@@ -280,6 +280,24 @@ class MusicProvider(private val context: Context) {
                 } else null
 
                 var bitrate = mediaStoreBitrate ?: calculatedBitrate
+
+                // Check the file's own header: MediaStore believes the extension and the header's length field, so a wrongly
+                // named file or a damaged/streamed WAV header showed the wrong type, length (e.g. 56:49) and bit rate.
+                var headerSampleRate: Int? = null
+                var headerBitDepth: Int? = null
+                if (file.exists() && extension != "wv" && extension != "aif" && extension != "aiff" && extension != "aifc") {
+                    AudioHeaderProbe.probe(file)?.let { probe ->
+                        val keepLabel = extension in listOf("m4a", "aac", "alac") && probe.format == "AAC"
+                        if (probe.format != null && probe.format != format && !keepLabel) format = probe.format
+                        headerSampleRate = probe.sampleRate
+                        headerBitDepth = probe.bitDepth
+                        val probed = probe.durationMs
+                        if (probed != null && probed > 0 && (duration <= 0L || kotlin.math.abs(probed - duration) > 2000L)) {
+                            duration = probed
+                            bitrate = ((file.length() * 8) / (probed / 1000f)).toInt()
+                        }
+                    }
+                }
 
                 var sampleRate: Int? = null
                 var bitDepth: Int? = null
