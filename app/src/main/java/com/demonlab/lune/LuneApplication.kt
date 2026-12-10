@@ -14,6 +14,32 @@ class LuneApplication : Application(), ImageLoaderFactory {
         DiagnosticLogger.install(this)
         // If the last run died natively while loading a song, remember which one so it is not reopened the same way.
         NativeCrashGuard.resolvePrevious(this)
+        startMemoryWatch()
+    }
+
+    /** Diagnostics: notes Java heap, native heap and the process's resident memory whenever one of them moves by 100 MB or more. */
+    private fun startMemoryWatch() {
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        var last = -1L
+        handler.post(object : Runnable {
+            override fun run() {
+                try {
+                    if (DiagnosticLogger.isEnabled(this@LuneApplication)) {
+                        val rt = Runtime.getRuntime()
+                        val javaMb = (rt.totalMemory() - rt.freeMemory()) shr 20
+                        val nativeMb = android.os.Debug.getNativeHeapAllocatedSize() shr 20
+                        val rssMb = java.io.File("/proc/self/status").useLines { l ->
+                            l.firstOrNull { it.startsWith("VmRSS:") }?.filter { it.isDigit() }?.toLongOrNull()?.div(1024) ?: -1L
+                        }
+                        if (last < 0 || kotlin.math.abs(rssMb - last) >= 100) {
+                            last = rssMb
+                            DiagnosticLogger.note("MEM java=$javaMb MB native=$nativeMb MB total process=$rssMb MB")
+                        }
+                    }
+                } catch (_: Throwable) {}
+                handler.postDelayed(this, 2000L)
+            }
+        })
     }
 
     override fun onTrimMemory(level: Int) {
