@@ -142,9 +142,14 @@ class UsbVolumeController(
         val key = route ?: -1
         val prev = lastIndexByRoute[key]
         lastIndexByRoute[key] = raw
-        if (prev != null && prev != raw) effectiveIndex = (effectiveIndex + (raw - prev)).coerceIn(0, max)
-        if (raw >= max) effectiveIndex = max     // the top step stays exactly bit-perfect
-        if (raw <= 0) effectiveIndex = 0
+        if (prev != null && prev != raw) {
+            effectiveIndex = (effectiveIndex + (raw - prev)).coerceIn(0, max)
+            // Snap to the ends only after a real key press on this route. A device flip alone (prev == raw) must never
+            // do it: the phone speaker can sit at its own maximum while the DAC is at a low step, and snapping then
+            // jumped the DAC to full volume (seen in the logs: index 100 -> 160 -> gain 1.0 with no key pressed).
+            if (raw >= max) effectiveIndex = max     // the top step stays exactly bit-perfect
+            if (raw <= 0) effectiveIndex = 0
+        }
         effectiveIndex
         }
     }
