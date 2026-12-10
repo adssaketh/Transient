@@ -1,9 +1,21 @@
 name: Build Transient Debug APK
 
 # Unsigned-by-secrets debug build — handy for testing USB DAC output on a real phone.
-# Run it from the Actions tab, then download the "Transient-debug-apk" artifact.
+# Runs on every push to main (and from the Actions tab). Download the "Transient-debug-apk" artifact.
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'readme-res/**'
+      - 'fastlane/**'
+      - '.upstream/**'
   workflow_dispatch:
+
+# A newer push cancels a build that is still running for an older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:

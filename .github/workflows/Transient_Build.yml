@@ -1,7 +1,19 @@
 name: Build Transient Release
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'readme-res/**'
+      - 'fastlane/**'
+      - '.upstream/**'
   workflow_dispatch:
+
+# A newer push cancels a build that is still running for an older one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
